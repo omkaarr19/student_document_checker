@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+env/
+
+# Private student documents
+input_students/
+output/
+test_files/
+
+# OCR debug outputs
+ocr_debug/
+dni_debug/
+rotation_debug/
+
+# Excel reports
+*.xlsx
+
+# System files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
