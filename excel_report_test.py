@@ -30,6 +30,21 @@ DOC_RESOLUCION = "Resolución"
 DOC_TITULO = "Título universitario"
 DOC_OTROS = "Otros"
 
+FINAL_REPORT_COLUMNS = [
+    "N°",
+    "APELLIDOS Y NOMBRES",
+    "CONVALIDANTE O CACHIMBO",
+    "RESOLUCIÓN",
+    "CERTIFICADO DE SECUNDARIA",
+    "DNI DOCUMENTO",
+    "CERTIFICADO UNIVERSITARIO / TÉCNICO",
+    "CONSTANCIA DE PRIMERA MATRÍCULA",
+    "TÍTULO UNIVERSITARIO / TÉCNICO",
+    "DOCUMENTOS EXTRA",
+    "DOCUMENTOS FALTANTES",
+    "OBSERVACIÓN",
+    "CARPETA COMPLETA",
+]
 
 REQUIRED_DOCUMENTS = {
     "CONVALIDANTE": [
@@ -581,6 +596,19 @@ def validate_student(student_type, detected_documents):
     missing = []
     extra = []
 
+    # If student type is unknown, do not treat DNI as extra.
+    # DNI is valid, but DNI alone cannot decide CACHIMBO or CONVALIDANTE.
+    if student_type == "INDETERMINADO":
+        for document in detected_documents:
+            if document == DOC_DNI:
+                present.append(document)
+            elif document == DOC_OTROS:
+                extra.append(document)
+            else:
+                extra.append(document)
+
+        return present, missing, extra
+
     for document in required:
         if document in detected_documents:
             present.append(document)
@@ -594,6 +622,42 @@ def validate_student(student_type, detected_documents):
             extra.append(document)
 
     return present, missing, extra
+
+
+def get_status_for_final_report(doc_type, student_type, detected_documents):
+    if doc_type in detected_documents:
+        return "Present"
+
+    if student_type == "CONVALIDANTE":
+        required = [
+            DOC_DNI,
+            DOC_CERT_UNIV,
+            DOC_CONST_MATRICULA,
+        ]
+
+        if doc_type in required:
+            return "Missing"
+
+        return "NA"
+
+    if student_type == "CACHIMBO":
+        required = [
+            DOC_DNI,
+            DOC_CERT_SECUNDARIA,
+        ]
+
+        if doc_type in required:
+            return "Missing"
+
+        return "NA"
+
+    if student_type == "INDETERMINADO":
+        if doc_type == DOC_DNI:
+            return "Missing"
+
+        return "NA"
+
+    return "NA"
 
 
 def get_document_status(doc_type, student_type, detected_documents):
@@ -611,6 +675,81 @@ def get_document_status(doc_type, student_type, detected_documents):
         return "Present"
 
     return "Missing"
+
+
+def get_extra_documents_for_final_report(student_type, detected_documents):
+    extras = []
+
+    if student_type == "CONVALIDANTE":
+        required = {
+            DOC_DNI,
+            DOC_CERT_UNIV,
+            DOC_CONST_MATRICULA,
+        }
+
+    elif student_type == "CACHIMBO":
+        required = {
+            DOC_DNI,
+            DOC_CERT_SECUNDARIA,
+        }
+
+    else:
+        required = {
+            DOC_DNI,
+        }
+
+    for document in detected_documents:
+        if document == DOC_OTROS:
+            extras.append(document)
+        elif document not in required:
+            extras.append(document)
+
+    extras = [doc for doc in extras if doc != DOC_DNI]
+
+    return sorted(extras)
+
+def get_missing_documents_for_final_report(student_type, detected_documents):
+    if student_type == "CONVALIDANTE":
+        required = [
+            DOC_DNI,
+            DOC_CERT_UNIV,
+            DOC_CONST_MATRICULA,
+        ]
+
+    elif student_type == "CACHIMBO":
+        required = [
+            DOC_DNI,
+            DOC_CERT_SECUNDARIA,
+        ]
+
+    else:
+        if DOC_DNI in detected_documents:
+            return [
+                "Falta certificado para definir tipo de estudiante"
+            ]
+
+        return [
+            "No se pudo detectar tipo de estudiante"
+        ]
+
+    missing = []
+
+    for document in required:
+        if document not in detected_documents:
+            missing.append(document)
+
+    return missing
+
+def is_folder_complete(student_type, missing_documents):
+    if student_type == "INDETERMINADO":
+        return "No"
+
+    if missing_documents:
+        return "No"
+
+    return "Yes"
+
+
 
 
 def process_student_folder(student_folder):
@@ -641,19 +780,76 @@ def process_student_folder(student_folder):
     present, missing, extra = validate_student(student_type, detected_documents)
 
     if student_type == "INDETERMINADO":
-        missing_text = "Revisión manual: no se pudo detectar tipo de estudiante"
+        if DOC_DNI in detected_documents:
+            missing_text = "Revisión manual: solo se detectó DNI; falta certificado para definir tipo de estudiante"
+        else:
+            missing_text = "Revisión manual: no se pudo detectar tipo de estudiante"
     else:
         missing_text = ", ".join(missing)
 
+        missing_documents = get_missing_documents_for_final_report(
+        student_type,
+        detected_documents
+    )
+
+    extra_documents = get_extra_documents_for_final_report(
+        student_type,
+        detected_documents
+    )
+
+    observation = get_observation_for_final_report(
+        student_type,
+        missing_documents,
+        detected_documents
+    )
+
+    folder_complete = is_folder_complete(
+        student_type,
+        missing_documents
+    )
+
+    if student_type == "INDETERMINADO":
+        final_student_type = "REVISIÓN MANUAL"
+    else:
+        final_student_type = student_type
+
     report_row = {
-        "Student Name": student_folder.name,
-        "Student Type": student_type,
-        "DNI": get_document_status(DOC_DNI, student_type, detected_documents),
-        "Certificado Universitario": get_document_status(DOC_CERT_UNIV, student_type, detected_documents),
-        "Constancia Matrícula": get_document_status(DOC_CONST_MATRICULA, student_type, detected_documents),
-        "Certificado Secundaria": get_document_status(DOC_CERT_SECUNDARIA, student_type, detected_documents),
-        "Extra Documents": ", ".join(extra),
-        "Missing Documents": missing_text,
+        "APELLIDOS Y NOMBRES": student_folder.name,
+        "CONVALIDANTE O CACHIMBO": final_student_type,
+        "RESOLUCIÓN": get_status_for_final_report(
+            DOC_RESOLUCION,
+            student_type,
+            detected_documents
+        ),
+        "CERTIFICADO DE SECUNDARIA": get_status_for_final_report(
+            DOC_CERT_SECUNDARIA,
+            student_type,
+            detected_documents
+        ),
+        "DNI DOCUMENTO": get_status_for_final_report(
+            DOC_DNI,
+            student_type,
+            detected_documents
+        ),
+        "CERTIFICADO UNIVERSITARIO / TÉCNICO": get_status_for_final_report(
+            DOC_CERT_UNIV,
+            student_type,
+            detected_documents
+        ),
+        "CONSTANCIA DE PRIMERA MATRÍCULA": get_status_for_final_report(
+            DOC_CONST_MATRICULA,
+            student_type,
+            detected_documents
+        ),
+        "TÍTULO UNIVERSITARIO / TÉCNICO": get_status_for_final_report(
+            DOC_TITULO,
+            student_type,
+            detected_documents
+        ),
+        "DOCUMENTOS EXTRA": ", ".join(extra_documents),
+        "DOCUMENTOS FALTANTES": ", ".join(missing_documents),
+        "OBSERVACIÓN": observation,
+        "CARPETA COMPLETA": folder_complete,
     }
 
     return report_row, file_results
@@ -710,11 +906,16 @@ def generate_excel_report():
         debug_rows.extend(file_results)
 
     report_df = pd.DataFrame(report_rows)
+
+    report_df.insert(0, "N°", range(1, len(report_df) + 1))
+
+    report_df = report_df[FINAL_REPORT_COLUMNS]
+
     debug_df = pd.DataFrame(debug_rows)
 
     with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as writer:
-        report_df.to_excel(writer, index=False, sheet_name="Report")
-        debug_df.to_excel(writer, index=False, sheet_name="Debug")
+        report_df.to_excel(writer, index=False, sheet_name="Reporte")
+        debug_df.to_excel(writer, index=False, sheet_name="Debug OCR")
 
         style_excel(writer)
 
