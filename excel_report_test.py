@@ -1,16 +1,19 @@
 from pathlib import Path
 import re
 import unicodedata
+import cv2
+import numpy as np
 
 import fitz
 import pandas as pd
+
 import pytesseract
 from PIL import Image
 from rapidfuzz import fuzz
 
 from openpyxl.styles import Font, PatternFill, Alignment
 
-
+        
 # Windows Tesseract path
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
@@ -72,13 +75,107 @@ def normalize_text(text):
 
     return text
 
+def preprocess_image_versions_for_ocr(pil_image):
+    """
+    Creates multiple image versions to improve OCR.
+    Useful for DNI images and low-quality scans.
+    """
+    rgb_image = pil_image.convert("RGB")
+    cv_image = cv2.cvtColor(np.array(rgb_image), cv2.COLOR_RGB2BGR)
+
+    versions = []
+
+    # Original
+    versions.append(("original", rgb_image))
+
+    # Upscaled
+    upscaled = cv2.resize(
+        cv_image,
+        None,
+        fx=3,
+        fy=3,
+        interpolation=cv2.INTER_CUBIC
+    )
+    upscaled_rgb = cv2.cvtColor(upscaled, cv2.COLOR_BGR2RGB)
+    versions.append(("upscaled", Image.fromarray(upscaled_rgb)))
+
+    # Grayscale upscaled
+    gray = cv2.cvtColor(upscaled, cv2.COLOR_BGR2GRAY)
+    versions.append(("gray_upscaled", Image.fromarray(gray)))
+
+    # Threshold version - this worked best for your DNI
+    threshold = cv2.adaptiveThreshold(
+        gray,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY,
+        31,
+        11,
+    )
+    versions.append(("threshold", Image.fromarray(threshold)))
+
+    # Sharpened version
+    kernel = np.array([
+        [0, -1, 0],
+        [-1, 5, -1],
+        [0, -1, 0],
+    ])
+
+    sharpened = cv2.filter2D(upscaled, -1, kernel)
+    sharpened_rgb = cv2.cvtColor(sharpened, cv2.COLOR_BGR2RGB)
+    versions.append(("sharpened", Image.fromarray(sharpened_rgb)))
+
+    return versions
+
+
+def ocr_image_best_preprocessing(image):
+    """
+    Runs OCR using several preprocessing versions, rotations, and PSM modes.
+    Returns the best OCR text.
+    """
+    results = []
+
+    configs = [
+        "--psm 6",
+        "--psm 11",
+        "--psm 12",
+    ]
+
+    versions = preprocess_image_versions_for_ocr(image)
+
+    for version_name, version_image in versions:
+        for angle in [0, 90, 180, 270]:
+            rotated = version_image.rotate(angle, expand=True)
+
+            for config in configs:
+                text = pytesseract.image_to_string(
+                    rotated,
+                    lang="spa+eng",
+                    config=config
+                )
+
+                score = score_ocr_text(text)
+
+                results.append({
+                    "version": version_name,
+                    "angle": angle,
+                    "config": config,
+                    "score": score,
+                    "text": text,
+                })
+
+    results = sorted(results, key=lambda item: item["score"], reverse=True)
+
+    return results[0]["text"]
+
 
 def extract_text_from_image(image_path):
     """
-    Extracts text from image using automatic rotation correction.
+    Extracts text from image using preprocessing + rotation-aware OCR.
+    This improves DNI detection.
     """
     image = Image.open(image_path)
-    return ocr_image_best_rotation(image)
+    return ocr_image_best_preprocessing(image)
 
 
 def score_ocr_text(text):
@@ -122,6 +219,18 @@ def score_ocr_text(text):
         "confiere",
         "diploma",
         "a nombre de la nacion",
+        "documento nacional deidentidad",
+        "pocumento nacional deidentidad",
+        "pocumento nacional de identidad",
+        "primer apellido",
+        "segundo apellido",
+        "prenombres",
+        "pre nombres",
+        "fecha emision",
+        "fecha caducidad",
+        "ubigeo",
+        "i<per",
+        "per<<<<",
     ]
 
     score = 0
@@ -213,21 +322,41 @@ def extract_text(file_path):
 
 
 CLASSIFICATION_RULES = {
-    DOC_DNI: {
-        "min_score": 6,
+        DOC_DNI: {
+        "min_score": 8,
         "required_any": [
             "dni",
             "documento nacional de identidad",
+            "documento nacional deidentidad",
+            "pocumento nacional deidentidad",
+            "pocumento nacional de identidad",
             "reniec",
+            "primer apellido",
+            "segundo apellido",
+            "prenombres",
+            "pre nombres",
+            "i<per",
         ],
         "keywords": {
             "dni": 10,
-            "documento nacional de identidad": 15,
-            "reniec": 8,
-            "republica del peru": 3,
-            "registro nacional de identificacion": 8,
-            "estado civil": 2,
-            "fecha de nacimiento": 2,
+            "documento nacional de identidad": 18,
+            "documento nacional deidentidad": 18,
+            "pocumento nacional deidentidad": 16,
+            "pocumento nacional de identidad": 16,
+            "reniec": 10,
+            "republica del peru": 5,
+            "registro nacional de identificacion": 10,
+            "primer apellido": 8,
+            "segundo apellido": 8,
+            "prenombres": 8,
+            "pre nombres": 8,
+            "fecha de nacimiento": 5,
+            "fecha emision": 5,
+            "fecha caducidad": 5,
+            "estado civil": 5,
+            "ubigeo": 5,
+            "i<per": 12,
+            "per<<<<": 8,
         }
     },
 
