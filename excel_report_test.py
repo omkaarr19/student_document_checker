@@ -1,26 +1,38 @@
 from pathlib import Path
 import re
 import unicodedata
+
 import cv2
-import numpy as np
-
 import fitz
+import numpy as np
 import pandas as pd
-
 import pytesseract
+
 from PIL import Image
 from rapidfuzz import fuzz
 
-from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
 
-        
-# Windows Tesseract path
+
+# ============================================================
+# WINDOWS TESSERACT PATH
+# ============================================================
+
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
+
+# ============================================================
+# PATH CONFIG
+# ============================================================
 
 INPUT_FOLDER = Path("input_students")
 OUTPUT_FILE = Path("output/student_document_report.xlsx")
 
+
+# ============================================================
+# DOCUMENT CONSTANTS
+# ============================================================
 
 DOC_DNI = "DNI"
 DOC_CERT_UNIV = "Certificado de estudios universitario"
@@ -29,6 +41,15 @@ DOC_CERT_SECUNDARIA = "Certificado de secundaria"
 DOC_RESOLUCION = "Resolución"
 DOC_TITULO = "Título universitario"
 DOC_OTROS = "Otros"
+
+
+SUPPORTED_EXTENSIONS = {
+    ".pdf",
+    ".jpg",
+    ".jpeg",
+    ".png",
+}
+
 
 FINAL_REPORT_COLUMNS = [
     "N°",
@@ -46,6 +67,7 @@ FINAL_REPORT_COLUMNS = [
     "CARPETA COMPLETA",
 ]
 
+
 REQUIRED_DOCUMENTS = {
     "CONVALIDANTE": [
         DOC_DNI,
@@ -59,13 +81,9 @@ REQUIRED_DOCUMENTS = {
 }
 
 
-REPORT_COLUMN_MAP = {
-    DOC_DNI: "DNI",
-    DOC_CERT_UNIV: "Certificado Universitario",
-    DOC_CONST_MATRICULA: "Constancia Matrícula",
-    DOC_CERT_SECUNDARIA: "Certificado Secundaria",
-}
-
+# ============================================================
+# TEXT CLEANING
+# ============================================================
 
 def remove_accents(text):
     text = unicodedata.normalize("NFD", text)
@@ -85,40 +103,149 @@ def normalize_text(text):
     text = text.replace("no.", "n ")
     text = text.replace("nro.", "n ")
 
-    text = re.sub(r"[^a-z0-9ñ\s\-/.]", " ", text)
+    # Keep < because DNI MRZ lines contain patterns like I<PER
+    text = re.sub(r"[^a-z0-9ñ\s\-/.<]", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
 
     return text
 
+
+# ============================================================
+# OCR SCORING
+# ============================================================
+
+def score_ocr_text(text):
+    """
+    Scores OCR text to choose the best rotation/preprocessing result.
+    """
+    if not text:
+        return 0
+
+    text_lower = normalize_text(text)
+
+    important_words = [
+        # DNI
+        "dni",
+        "documento nacional de identidad",
+        "documento nacional deidentidad",
+        "pocumento nacional deidentidad",
+        "pocumento nacional de identidad",
+        "reniec",
+        "registro nacional de identificacion",
+        "primer apellido",
+        "segundo apellido",
+        "prenombres",
+        "pre nombres",
+        "fecha emision",
+        "fecha caducidad",
+        "estado civil",
+        "ubigeo",
+        "i<per",
+        "per<<<<",
+
+        # University / technical certificate
+        "certificado",
+        "certificado de estudios",
+        "universidad",
+        "instituto",
+        "facultad",
+        "asignaturas",
+        "creditos",
+        "matricula",
+        "semestre academico",
+        "educacion superior tecnologica",
+
+        # Constancia
+        "constancia",
+        "primera matricula",
+        "constancia de matricula",
+
+        # Secondary
+        "secundaria",
+        "colegio",
+        "institucion educativa",
+        "educacion basica regular",
+        "ministerio de educacion",
+        "ugel",
+
+        # Resolution
+        "resolucion",
+        "resuelve",
+        "considerando",
+        "convalidacion",
+        "convalidar",
+
+        # Title
+        "titulo",
+        "titulo profesional",
+        "titulo universitario",
+        "grado academico",
+        "rector",
+        "consejo universitario",
+        "consejo de facultad",
+        "conferido",
+        "otorga",
+        "confiere",
+        "diploma",
+        "a nombre de la nacion",
+    ]
+
+    score = 0
+
+    for word in important_words:
+        if word in text_lower:
+            score += 10
+
+    common_words = [
+        "de",
+        "la",
+        "el",
+        "en",
+        "por",
+        "con",
+        "del",
+        "para",
+        "universidad",
+        "educacion",
+        "peru",
+    ]
+
+    for word in common_words:
+        if f" {word} " in f" {text_lower} ":
+            score += 1
+
+    return score
+
+
+# ============================================================
+# IMAGE OCR
+# ============================================================
+
 def preprocess_image_versions_for_ocr(pil_image):
     """
-    Creates multiple image versions to improve OCR.
-    Useful for DNI images and low-quality scans.
+    Creates multiple image versions.
+    This helps with DNI scans and low-quality photos.
     """
     rgb_image = pil_image.convert("RGB")
     cv_image = cv2.cvtColor(np.array(rgb_image), cv2.COLOR_RGB2BGR)
 
     versions = []
 
-    # Original
     versions.append(("original", rgb_image))
 
-    # Upscaled
     upscaled = cv2.resize(
         cv_image,
         None,
         fx=3,
         fy=3,
-        interpolation=cv2.INTER_CUBIC
+        interpolation=cv2.INTER_CUBIC,
     )
     upscaled_rgb = cv2.cvtColor(upscaled, cv2.COLOR_BGR2RGB)
     versions.append(("upscaled", Image.fromarray(upscaled_rgb)))
 
-    # Grayscale upscaled
     gray = cv2.cvtColor(upscaled, cv2.COLOR_BGR2GRAY)
     versions.append(("gray_upscaled", Image.fromarray(gray)))
 
-    # Threshold version - this worked best for your DNI
     threshold = cv2.adaptiveThreshold(
         gray,
         255,
@@ -129,7 +256,6 @@ def preprocess_image_versions_for_ocr(pil_image):
     )
     versions.append(("threshold", Image.fromarray(threshold)))
 
-    # Sharpened version
     kernel = np.array([
         [0, -1, 0],
         [-1, 5, -1],
@@ -145,7 +271,7 @@ def preprocess_image_versions_for_ocr(pil_image):
 
 def ocr_image_best_preprocessing(image):
     """
-    Runs OCR using several preprocessing versions, rotations, and PSM modes.
+    Runs OCR using multiple preprocessing versions, rotations, and PSM modes.
     Returns the best OCR text.
     """
     results = []
@@ -163,11 +289,14 @@ def ocr_image_best_preprocessing(image):
             rotated = version_image.rotate(angle, expand=True)
 
             for config in configs:
-                text = pytesseract.image_to_string(
-                    rotated,
-                    lang="spa+eng",
-                    config=config
-                )
+                try:
+                    text = pytesseract.image_to_string(
+                        rotated,
+                        lang="spa+eng",
+                        config=config,
+                    )
+                except Exception:
+                    text = ""
 
                 score = score_ocr_text(text)
 
@@ -181,147 +310,122 @@ def ocr_image_best_preprocessing(image):
 
     results = sorted(results, key=lambda item: item["score"], reverse=True)
 
+    if not results:
+        return ""
+
     return results[0]["text"]
 
 
 def extract_text_from_image(image_path):
+    try:
+        with Image.open(image_path) as image:
+            return ocr_image_best_preprocessing(image)
+    except Exception as e:
+        print(f"[ERROR] Could not OCR image {image_path.name}: {e}")
+        return ""
+
+
+# ============================================================
+# PDF OCR
+# ============================================================
+
+def ocr_pdf_page_best_rotation(image):
     """
-    Extracts text from image using preprocessing + rotation-aware OCR.
-    This improves DNI detection.
+    For PDF pages, rotation is usually the main issue.
+    This tests 0, 90, 180, and 270 degrees.
     """
-    image = Image.open(image_path)
-    return ocr_image_best_preprocessing(image)
-
-
-def score_ocr_text(text):
-    """
-    Gives a score to OCR text.
-    Higher score means the OCR result is more readable/useful.
-    """
-    if not text:
-        return 0
-
-    text_lower = normalize_text(text)
-
-    important_words = [
-        "dni",
-        "documento nacional de identidad",
-        "certificado",
-        "certificado de estudios",
-        "universidad",
-        "facultad",
-        "asignaturas",
-        "creditos",
-        "matricula",
-        "constancia",
-        "primera matricula",
-        "secundaria",
-        "colegio",
-        "institucion educativa",
-        "resolucion",
-        "resuelve",
-        "considerando",
-        "convalidacion",
-        "titulo",
-        "titulo profesional",
-        "titulo universitario",
-        "grado academico",
-        "rector",
-        "consejo universitario",
-        "consejo de facultad",
-        "conferido",
-        "otorga",
-        "confiere",
-        "diploma",
-        "a nombre de la nacion",
-        "documento nacional deidentidad",
-        "pocumento nacional deidentidad",
-        "pocumento nacional de identidad",
-        "primer apellido",
-        "segundo apellido",
-        "prenombres",
-        "pre nombres",
-        "fecha emision",
-        "fecha caducidad",
-        "ubigeo",
-        "i<per",
-        "per<<<<",
-    ]
-
-    score = 0
-
-    for word in important_words:
-        if word in text_lower:
-            score += 10
-
-    common_words = [
-        "de", "la", "el", "en", "por", "con", "del",
-        "para", "universidad", "educacion", "peru"
-    ]
-
-    for word in common_words:
-        if f" {word} " in f" {text_lower} ":
-            score += 1
-
-    return score
-
-
-def ocr_image_best_rotation(image):
-    """
-    Runs OCR on 0, 90, 180, and 270 degrees.
-    Returns the text from the best rotation.
-    """
-    rotation_results = []
+    results = []
 
     for angle in [0, 90, 180, 270]:
         rotated = image.rotate(angle, expand=True)
-        text = pytesseract.image_to_string(rotated, lang="spa+eng")
+
+        try:
+            text = pytesseract.image_to_string(rotated, lang="spa+eng")
+        except Exception:
+            text = ""
+
         score = score_ocr_text(text)
 
-        rotation_results.append({
+        results.append({
             "angle": angle,
             "score": score,
             "text": text,
         })
 
-    rotation_results = sorted(
-        rotation_results,
-        key=lambda item: item["score"],
-        reverse=True
-    )
+    results = sorted(results, key=lambda item: item["score"], reverse=True)
 
-    best_result = rotation_results[0]
+    if not results:
+        return ""
 
-    return best_result["text"]
+    return results[0]["text"]
+
+
+def extract_native_text_from_pdf(pdf_path):
+    """
+    Extracts selectable/native PDF text.
+    Useful when PDF already contains text.
+    """
+    text_parts = []
+
+    try:
+        pdf = fitz.open(pdf_path)
+
+        for page in pdf:
+            page_text = page.get_text("text")
+            if page_text:
+                text_parts.append(page_text)
+
+        pdf.close()
+
+    except Exception as e:
+        print(f"[ERROR] Native PDF extraction failed for {pdf_path.name}: {e}")
+
+    return "\n".join(text_parts)
+
+
+def extract_ocr_text_from_pdf(pdf_path):
+    """
+    OCRs every PDF page using high zoom and rotation detection.
+    """
+    text_parts = []
+
+    try:
+        pdf = fitz.open(pdf_path)
+
+        for page_number in range(len(pdf)):
+            page = pdf[page_number]
+
+            pix = page.get_pixmap(
+                matrix=fitz.Matrix(4.0, 4.0),
+                alpha=False,
+            )
+
+            image = Image.frombytes(
+                "RGB",
+                [pix.width, pix.height],
+                pix.samples,
+            )
+
+            page_text = ocr_pdf_page_best_rotation(image)
+            text_parts.append(page_text)
+
+        pdf.close()
+
+    except Exception as e:
+        print(f"[ERROR] PDF OCR failed for {pdf_path.name}: {e}")
+
+    return "\n".join(text_parts)
 
 
 def extract_text_from_pdf(pdf_path):
     """
-    Extracts text from PDF using OCR with automatic rotation correction.
-    This works better for scanned PDFs that are sideways or upside down.
+    Combines native PDF text + OCR text.
+    This helps for mixed PDFs and scanned PDFs.
     """
-    text_parts = []
+    native_text = extract_native_text_from_pdf(pdf_path)
+    ocr_text = extract_ocr_text_from_pdf(pdf_path)
 
-    pdf = fitz.open(pdf_path)
-
-    for page_number in range(len(pdf)):
-        page = pdf[page_number]
-
-        # Higher zoom improves OCR quality
-        pix = page.get_pixmap(matrix=fitz.Matrix(4.0, 4.0), alpha=False)
-
-        image = Image.frombytes(
-            "RGB",
-            [pix.width, pix.height],
-            pix.samples
-        )
-
-        page_text = ocr_image_best_rotation(image)
-        text_parts.append(page_text)
-
-    pdf.close()
-
-    return "\n".join(text_parts)
+    return f"{native_text}\n{ocr_text}".strip()
 
 
 def extract_text(file_path):
@@ -336,8 +440,12 @@ def extract_text(file_path):
     return ""
 
 
+# ============================================================
+# DOCUMENT CLASSIFICATION RULES
+# ============================================================
+
 CLASSIFICATION_RULES = {
-        DOC_DNI: {
+    DOC_DNI: {
         "min_score": 8,
         "required_any": [
             "dni",
@@ -372,23 +480,30 @@ CLASSIFICATION_RULES = {
             "ubigeo": 5,
             "i<per": 12,
             "per<<<<": 8,
-        }
+        },
     },
 
     DOC_CERT_UNIV: {
         "min_score": 10,
         "required_any": [
             "certificado de estudios",
+            "certificado tecnico",
             "record academico",
             "historial academico",
             "asignaturas",
             "creditos",
+            "semestre academico",
+            "educacion superior tecnologica",
+            "instituto",
         ],
         "keywords": {
             "certificado de estudios": 15,
+            "certificado tecnico": 12,
             "record academico": 12,
             "historial academico": 12,
             "estudios universitarios": 10,
+            "educacion superior tecnologica": 10,
+            "instituto": 6,
             "asignaturas": 8,
             "creditos": 6,
             "codigo de matricula": 5,
@@ -397,7 +512,7 @@ CLASSIFICATION_RULES = {
             "universidad": 2,
             "semestre academico": 4,
             "plan de estudios": 4,
-        }
+        },
     },
 
     DOC_CONST_MATRICULA: {
@@ -416,7 +531,7 @@ CLASSIFICATION_RULES = {
             "ingresante": 3,
             "periodo academico": 3,
             "fecha de matricula": 4,
-        }
+        },
     },
 
     DOC_CERT_SECUNDARIA: {
@@ -438,7 +553,7 @@ CLASSIFICATION_RULES = {
             "ministerio de educacion": 5,
             "ugel": 4,
             "quinto grado": 4,
-        }
+        },
     },
 
     DOC_RESOLUCION: {
@@ -455,10 +570,10 @@ CLASSIFICATION_RULES = {
             "visto": 4,
             "convalidacion": 5,
             "convalidar": 5,
-        }
+        },
     },
 
-        DOC_TITULO: {
+    DOC_TITULO: {
         "min_score": 8,
         "required_any": [
             "titulo",
@@ -494,10 +609,14 @@ CLASSIFICATION_RULES = {
             "licenciada": 6,
             "facultad": 2,
             "universidad": 2,
-        }
+        },
     },
 }
 
+
+# ============================================================
+# CLASSIFICATION ENGINE
+# ============================================================
 
 def calculate_score(text, keywords):
     score = 0
@@ -519,6 +638,14 @@ def calculate_score(text, keywords):
 
 def classify_document(raw_text):
     clean_text = normalize_text(raw_text)
+
+    if not clean_text:
+        return {
+            "document_type": DOC_OTROS,
+            "score": 0,
+            "matched_keywords": [],
+            "all_scores": {},
+        }
 
     results = {}
 
@@ -556,7 +683,7 @@ def classify_document(raw_text):
     sorted_results = sorted(
         results.items(),
         key=lambda item: item[1]["score"],
-        reverse=True
+        reverse=True,
     )
 
     best_doc_type = sorted_results[0][0]
@@ -565,6 +692,7 @@ def classify_document(raw_text):
 
     if best_score <= 0:
         best_doc_type = DOC_OTROS
+        best_matches = []
 
     return {
         "document_type": best_doc_type,
@@ -573,6 +701,10 @@ def classify_document(raw_text):
         "all_scores": results,
     }
 
+
+# ============================================================
+# STUDENT TYPE + VALIDATION LOGIC
+# ============================================================
 
 def detect_student_type(detected_documents):
     university_documents = {
@@ -589,51 +721,19 @@ def detect_student_type(detected_documents):
     return "INDETERMINADO"
 
 
-def validate_student(student_type, detected_documents):
-    required = REQUIRED_DOCUMENTS.get(student_type, [])
-
-    present = []
-    missing = []
-    extra = []
-
-    # If student type is unknown, do not treat DNI as extra.
-    # DNI is valid, but DNI alone cannot decide CACHIMBO or CONVALIDANTE.
-    if student_type == "INDETERMINADO":
-        for document in detected_documents:
-            if document == DOC_DNI:
-                present.append(document)
-            elif document == DOC_OTROS:
-                extra.append(document)
-            else:
-                extra.append(document)
-
-        return present, missing, extra
-
-    for document in required:
-        if document in detected_documents:
-            present.append(document)
-        else:
-            missing.append(document)
-
-    for document in detected_documents:
-        if document == DOC_OTROS:
-            extra.append(document)
-        elif document not in required:
-            extra.append(document)
-
-    return present, missing, extra
-
-
 def get_status_for_final_report(doc_type, student_type, detected_documents):
+    """
+    Returns Present / Missing / NA for the final report.
+    """
     if doc_type in detected_documents:
         return "Present"
 
     if student_type == "CONVALIDANTE":
-        required = [
+        required = {
             DOC_DNI,
             DOC_CERT_UNIV,
             DOC_CONST_MATRICULA,
-        ]
+        }
 
         if doc_type in required:
             return "Missing"
@@ -641,10 +741,10 @@ def get_status_for_final_report(doc_type, student_type, detected_documents):
         return "NA"
 
     if student_type == "CACHIMBO":
-        required = [
+        required = {
             DOC_DNI,
             DOC_CERT_SECUNDARIA,
-        ]
+        }
 
         if doc_type in required:
             return "Missing"
@@ -660,26 +760,10 @@ def get_status_for_final_report(doc_type, student_type, detected_documents):
     return "NA"
 
 
-def get_document_status(doc_type, student_type, detected_documents):
-    required = REQUIRED_DOCUMENTS.get(student_type, [])
-
-    if student_type == "INDETERMINADO":
-        if doc_type in detected_documents:
-            return "Present"
-        return "N/A"
-
-    if doc_type not in required:
-        return "N/A"
-
-    if doc_type in detected_documents:
-        return "Present"
-
-    return "Missing"
-
-
 def get_extra_documents_for_final_report(student_type, detected_documents):
-    extras = []
-
+    """
+    DNI is never treated as an extra document.
+    """
     if student_type == "CONVALIDANTE":
         required = {
             DOC_DNI,
@@ -698,15 +782,20 @@ def get_extra_documents_for_final_report(student_type, detected_documents):
             DOC_DNI,
         }
 
+    extras = []
+
     for document in detected_documents:
+        if document == DOC_DNI:
+            continue
+
         if document == DOC_OTROS:
             extras.append(document)
+
         elif document not in required:
             extras.append(document)
 
-    extras = [doc for doc in extras if doc != DOC_DNI]
-
     return sorted(extras)
+
 
 def get_missing_documents_for_final_report(student_type, detected_documents):
     if student_type == "CONVALIDANTE":
@@ -740,6 +829,20 @@ def get_missing_documents_for_final_report(student_type, detected_documents):
 
     return missing
 
+
+def get_observation_for_final_report(student_type, missing_documents, detected_documents):
+    if student_type == "INDETERMINADO":
+        if DOC_DNI in detected_documents:
+            return "Se detectó DNI, pero falta certificado para definir si es CACHIMBO o CONVALIDANTE"
+
+        return "No se pudo detectar el tipo de estudiante; requiere revisión manual"
+
+    if missing_documents:
+        return "Faltan documentos obligatorios"
+
+    return "Carpeta completa"
+
+
 def is_folder_complete(student_type, missing_documents):
     if student_type == "INDETERMINADO":
         return "No"
@@ -750,16 +853,20 @@ def is_folder_complete(student_type, missing_documents):
     return "Yes"
 
 
-
+# ============================================================
+# STUDENT FOLDER PROCESSING
+# ============================================================
 
 def process_student_folder(student_folder):
     detected_documents = set()
     file_results = []
 
-    for file_path in student_folder.iterdir():
-        if file_path.suffix.lower() not in [".pdf", ".jpg", ".jpeg", ".png"]:
-            continue
+    files = [
+        file_path for file_path in student_folder.iterdir()
+        if file_path.is_file() and file_path.suffix.lower() in SUPPORTED_EXTENSIONS
+    ]
 
+    for file_path in files:
         print(f"Reading: {student_folder.name} -> {file_path.name}")
 
         raw_text = extract_text(file_path)
@@ -777,35 +884,26 @@ def process_student_folder(student_folder):
         })
 
     student_type = detect_student_type(detected_documents)
-    present, missing, extra = validate_student(student_type, detected_documents)
 
-    if student_type == "INDETERMINADO":
-        if DOC_DNI in detected_documents:
-            missing_text = "Revisión manual: solo se detectó DNI; falta certificado para definir tipo de estudiante"
-        else:
-            missing_text = "Revisión manual: no se pudo detectar tipo de estudiante"
-    else:
-        missing_text = ", ".join(missing)
-
-        missing_documents = get_missing_documents_for_final_report(
+    missing_documents = get_missing_documents_for_final_report(
         student_type,
-        detected_documents
+        detected_documents,
     )
 
     extra_documents = get_extra_documents_for_final_report(
         student_type,
-        detected_documents
+        detected_documents,
     )
 
     observation = get_observation_for_final_report(
         student_type,
         missing_documents,
-        detected_documents
+        detected_documents,
     )
 
     folder_complete = is_folder_complete(
         student_type,
-        missing_documents
+        missing_documents,
     )
 
     if student_type == "INDETERMINADO":
@@ -819,32 +917,32 @@ def process_student_folder(student_folder):
         "RESOLUCIÓN": get_status_for_final_report(
             DOC_RESOLUCION,
             student_type,
-            detected_documents
+            detected_documents,
         ),
         "CERTIFICADO DE SECUNDARIA": get_status_for_final_report(
             DOC_CERT_SECUNDARIA,
             student_type,
-            detected_documents
+            detected_documents,
         ),
         "DNI DOCUMENTO": get_status_for_final_report(
             DOC_DNI,
             student_type,
-            detected_documents
+            detected_documents,
         ),
         "CERTIFICADO UNIVERSITARIO / TÉCNICO": get_status_for_final_report(
             DOC_CERT_UNIV,
             student_type,
-            detected_documents
+            detected_documents,
         ),
         "CONSTANCIA DE PRIMERA MATRÍCULA": get_status_for_final_report(
             DOC_CONST_MATRICULA,
             student_type,
-            detected_documents
+            detected_documents,
         ),
         "TÍTULO UNIVERSITARIO / TÉCNICO": get_status_for_final_report(
             DOC_TITULO,
             student_type,
-            detected_documents
+            detected_documents,
         ),
         "DOCUMENTOS EXTRA": ", ".join(extra_documents),
         "DOCUMENTOS FALTANTES": ", ".join(missing_documents),
@@ -855,24 +953,106 @@ def process_student_folder(student_folder):
     return report_row, file_results
 
 
+# ============================================================
+# EXCEL STYLING
+# ============================================================
+
 def style_excel(writer):
     workbook = writer.book
+
+    thin_border = Border(
+        left=Side(style="thin", color="D9D9D9"),
+        right=Side(style="thin", color="D9D9D9"),
+        top=Side(style="thin", color="D9D9D9"),
+        bottom=Side(style="thin", color="D9D9D9"),
+    )
+
+    report_header_fill = PatternFill(
+        start_color="FFD966",
+        end_color="FFD966",
+        fill_type="solid",
+    )
+
+    debug_header_fill = PatternFill(
+        start_color="1F4E78",
+        end_color="1F4E78",
+        fill_type="solid",
+    )
+
+    present_fill = PatternFill(
+        start_color="C6EFCE",
+        end_color="C6EFCE",
+        fill_type="solid",
+    )
+
+    missing_fill = PatternFill(
+        start_color="FFC7CE",
+        end_color="FFC7CE",
+        fill_type="solid",
+    )
+
+    na_fill = PatternFill(
+        start_color="E7E6E6",
+        end_color="E7E6E6",
+        fill_type="solid",
+    )
+
+    complete_fill = PatternFill(
+        start_color="C6EFCE",
+        end_color="C6EFCE",
+        fill_type="solid",
+    )
+
+    incomplete_fill = PatternFill(
+        start_color="FFC7CE",
+        end_color="FFC7CE",
+        fill_type="solid",
+    )
 
     for sheet_name in writer.sheets:
         worksheet = writer.sheets[sheet_name]
 
         worksheet.freeze_panes = "A2"
+        worksheet.auto_filter.ref = worksheet.dimensions
 
-        header_fill = PatternFill(
-            start_color="1F4E78",
-            end_color="1F4E78",
-            fill_type="solid"
-        )
+        if sheet_name == "Reporte":
+            header_fill = report_header_fill
+            header_font_color = "000000"
+        else:
+            header_fill = debug_header_fill
+            header_font_color = "FFFFFF"
 
         for cell in worksheet[1]:
-            cell.font = Font(bold=True, color="FFFFFF")
+            cell.font = Font(bold=True, color=header_font_color)
             cell.fill = header_fill
-            cell.alignment = Alignment(horizontal="center")
+            cell.alignment = Alignment(
+                horizontal="center",
+                vertical="center",
+                wrap_text=True,
+            )
+            cell.border = thin_border
+
+        for row in worksheet.iter_rows():
+            for cell in row:
+                cell.border = thin_border
+                cell.alignment = Alignment(
+                    vertical="center",
+                    wrap_text=True,
+                )
+
+                if sheet_name == "Reporte" and cell.row > 1:
+                    value = str(cell.value).strip() if cell.value is not None else ""
+
+                    if value == "Present":
+                        cell.fill = present_fill
+                    elif value == "Missing":
+                        cell.fill = missing_fill
+                    elif value == "NA":
+                        cell.fill = na_fill
+                    elif value == "Yes":
+                        cell.fill = complete_fill
+                    elif value == "No":
+                        cell.fill = incomplete_fill
 
         for column_cells in worksheet.columns:
             max_length = 0
@@ -882,11 +1062,33 @@ def style_excel(writer):
                 value = str(cell.value) if cell.value is not None else ""
                 max_length = max(max_length, len(value))
 
-            worksheet.column_dimensions[column_letter].width = min(max_length + 2, 60)
+            if sheet_name == "Reporte":
+                if column_letter == "A":
+                    width = 6
+                elif column_letter == "B":
+                    width = 38
+                elif column_letter in ["J", "K", "L"]:
+                    width = 45
+                else:
+                    width = min(max_length + 3, 32)
+            else:
+                width = min(max_length + 3, 60)
 
+            worksheet.column_dimensions[column_letter].width = width
+
+        worksheet.row_dimensions[1].height = 40
+
+
+# ============================================================
+# EXCEL REPORT GENERATION
+# ============================================================
 
 def generate_excel_report():
     OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+    if not INPUT_FOLDER.exists():
+        print(f"Input folder not found: {INPUT_FOLDER.resolve()}")
+        return
 
     report_rows = []
     debug_rows = []
@@ -908,7 +1110,6 @@ def generate_excel_report():
     report_df = pd.DataFrame(report_rows)
 
     report_df.insert(0, "N°", range(1, len(report_df) + 1))
-
     report_df = report_df[FINAL_REPORT_COLUMNS]
 
     debug_df = pd.DataFrame(debug_rows)

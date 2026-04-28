@@ -5,5 +5,4 @@ pymupdf
 pandas
 openpyxl
 rapidfuzz
-tqdm
 numpy

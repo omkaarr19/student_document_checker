@@ -1,8 +1,10 @@
-# Python
+# Python cache
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
+
+# Virtual environments
 .venv/
 venv/
 env/
@@ -12,18 +14,18 @@ input_students/
 output/
 test_files/
 
-# OCR debug outputs
+# Excel outputs
+*.xlsx
+
+# Debug folders
 ocr_debug/
 dni_debug/
 rotation_debug/
 
-# Excel reports
-*.xlsx
+# IDE files
+.vscode/
+.idea/
 
 # System files
 .DS_Store
 Thumbs.db
-
-# IDE
-.vscode/
-.idea/

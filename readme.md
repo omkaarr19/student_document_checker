@@ -1,28 +1,31 @@
 # Student Document Checker
 
-This Python project analyzes student document folders using OCR and document classification.
+This project analyzes student folders and validates required documents using OCR and document classification.
 
 ## Features
 
-- Reads student folders automatically
-- Supports PDF, JPG, PNG
+- Processes one folder per student
+- Reads PDF, JPG, JPEG, and PNG files
 - Uses OCR with Tesseract
-- Classifies documents by content, not filename
+- Classifies documents based on content, not filenames
 - Detects student type:
   - CONVALIDANTE
   - CACHIMBO
-- Generates Excel report with:
+  - REVISIÓN MANUAL
+- Generates an Excel report with:
   - Present documents
   - Missing documents
   - Extra documents
-  - Debug classification sheet
+  - Observations
+  - Folder completion status
+- Includes a Debug OCR sheet for checking classification results
 
-## Required documents
+## Required Documents
 
 ### CONVALIDANTE
 
 - DNI
-- Certificado de estudios universitario
+- Certificado universitario / técnico
 - Constancia de primera matrícula
 
 ### CACHIMBO
@@ -31,6 +34,8 @@ This Python project analyzes student document folders using OCR and document cla
 - Certificado de secundaria
 
 ## Installation
+
+Install Python dependencies:
 
 ```bash
 pip install -r requirements.txt
